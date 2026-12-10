@@ -28,6 +28,7 @@ if (!process.argv.includes("--once")) {
 import { getAllYields, getNativeBalance, getUSDCBalance, YieldInfo } from "./yields";
 import { getQuote, quoteSummary, LifiQuote } from "./lifi";
 import { executeQuote, waitForCompletion } from "./execute";
+import { rectaPreflight, executeViaRecta, rectaMode } from "./recta";
 import { log, getRecentEvents } from "./logger";
 
 const ONCE = process.argv.includes("--once");
@@ -208,9 +209,40 @@ async function runCycle() {
   log("decision", `LI.FI Quote: ${quoteSummary(quote)}`);
   lastAction = `Rebalancing $${(Number(moveAmount) / 1e6).toFixed(2)} USDC: ${source.chainName} → ${best.chainName}`;
 
+  // Free preflight: is there a cheaper route than LI.FI for this exact move?
+  const preflight = await rectaPreflight(source.chainId, best.chainId, moveAmount);
+  if (preflight) {
+    log("decision", `Recta preflight: ${preflight.outcome}`, {
+      savingUsdc: preflight.savingUsdc,
+      lifiCostUsdc: preflight.lifiCostUsdc,
+      cheaperRouteCostUsdc: preflight.rectaCostUsdc,
+    });
+  }
+
   if (DRY_RUN) {
     log("info", "[DRY RUN] Would execute bridge. Skipping.");
     return;
+  }
+
+  if (preflight?.outcome === "SAVING_FOUND" && rectaMode() === "execute") {
+    try {
+      const txHash = await executeViaRecta(preflight, source.chainId, address);
+      if (txHash) {
+        log("bridge", `Rebalance tx sent via Recta's cheaper route: ${txHash}`, {
+          from: source.chainName,
+          to: best.chainName,
+          amount: `$${(Number(moveAmount) / 1e6).toFixed(2)}`,
+          savingUsdc: preflight.savingUsdc,
+        });
+        totalBridges++;
+        totalValueMoved += Number(moveAmount) / 1e6;
+        lastAction = `Rebalanced to ${best.chainName} via Recta ✓ saved ≥ $${preflight.savingUsdc}`;
+        return; // the USDC shows up on the destination chain; the next cycle reads it
+      }
+      log("info", "Recta gave no route to execute — using LI.FI");
+    } catch (e: any) {
+      log("error", `Recta route failed (${e.message}) — using LI.FI`);
+    }
   }
 
   try {

@@ -56,6 +56,29 @@ The agent uses the **LI.FI REST API** (`https://li.quest/v1`) for:
 
 No API key required for quotes. Execution is signed locally via ethers.js.
 
+## Recta preflight (optional, free)
+
+Every rebalance pays LI.FI's fee, and with a 0.5% APY threshold that cost decides whether a move pays off. Before each
+USDC rebalance the agent now asks [Recta](https://api.recta.build/preflight) whether a cheaper route exists for the
+same transfer. It is free, with no API key and no signature.
+
+Measured on 2026-12-10 (Recta's preflight, LI.FI as the baseline): Optimism → Base 1,000 USDC: LI.FI costs ~2.50 USDC,
+the cheaper route saves at least 2.40 USDC; Arbitrum → Base 10,000 USDC: saves at least 23.99 USDC. At this agent's
+20 USDC cap it saves ~0.04 USDC per move.
+
+| `RECTA_MODE` | What happens |
+|---|---|
+| `check` (default) | Logs the saving Recta found; the agent still bridges with LI.FI as before. |
+| `execute` | When Recta hands out a cheaper route, sends its transactions instead (only source-chain transactions from the agent's own wallet, nothing to run on the destination). Any refusal or failed check falls back to LI.FI. |
+| `off` | Never calls Recta. |
+
+The check is always free. Executing through Recta is free until 4 January 2027; after that Recta charges 5% of the
+saving it proves on chain, and nothing when there is none.
+
+```bash
+RECTA_MODE=execute bun run agent.ts
+```
+
 ## Decision logic
 
 ```typescript
